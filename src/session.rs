@@ -8,9 +8,9 @@ use std::{
     thread,
 };
 
-use crate::model::{SessionName, TmuxSession, TmuxSessions};
+use crate::model::{SessionName, TmuxSession, TmuxSessions, WindowDimension};
 use crate::sessions::SessionStorage;
-use crate::tmux::Tmux;
+use crate::tmux::{self, Tmux};
 use crate::window::{Window, WindowImpl};
 
 const FZF_DEFAULT_OPTS: &str = "--bind=alt-q:close,alt-j:down,alt-k:up,alt-u:page-up,alt-d:page-down,tab:accept --color=fg:#cdd6f4,header:#f38ba8,info:#cba6f7,pointer:#f5e0dc --color=marker:#b4befe,fg+:#cdd6f4,prompt:#cba6f7,hl+:#f38ba8 --color=selected-bg:#45475a";
@@ -85,22 +85,26 @@ impl<'t, T: Tmux> Session for SessionImpl<'t, T> {
 
         let colors = colors_table.join(" ");
 
-        // Get cursor position and position popup at cursor
-        let (x_pos, y_pos) = if let Some(cursor_pos) = self.tmux.get_cursor_position() {
-            (
-                format!("-x {} ", cursor_pos.x - 4),
-                format!("-y {} ", cursor_pos.y + height as i32 - 1),
-            )
-        } else {
-            // Fallback to center positioning if cursor position unavailable
-            let y = window_dimension
-                .map(|dimension| {
-                    let pos = dimension.height / 2 - 1;
-                    format!("-y {} ", pos)
-                })
-                .unwrap_or("".to_string());
-            ("".to_string(), y)
+        // Position at cursor, or centre-ish if unavailable. y is the bottom edge.
+        let (x, bottom) = match self.tmux.get_cursor_position() {
+            Some(cursor) => (
+                Some(max(cursor.x - 4, 0) as usize),
+                Some(max(cursor.y + height as i32 - 1, 0) as usize),
+            ),
+            None => (
+                None,
+                window_dimension.as_ref().map(|d| (d.height / 2).saturating_sub(1)),
+            ),
         };
+        let (x, y) = tmux::floating_pane_position(
+            window_dimension,
+            &WindowDimension {
+                width: popup_width,
+                height,
+            },
+            x,
+            bottom,
+        );
 
         let border_label = if let Some(title) = popup_title {
             format!(" --border-label \"{}\" ", title)
@@ -145,12 +149,12 @@ impl<'t, T: Tmux> Session for SessionImpl<'t, T> {
         );
 
         let tmux_command = format!(
-            "tmux display-popup -E -B {}{}-e 'FZF_DEFAULT_OPTS={}' -w {} -h {} '{}'",
-            x_pos,
-            y_pos,
+            "tmux new-pane -O -K -W -B none -e 'FZF_DEFAULT_OPTS={}' -x {} -y {} -X {} -Y {} '{}'",
             std::env::var("FZF_DEFAULT_OPTS").unwrap_or(FZF_DEFAULT_OPTS.to_string()),
             popup_width,
             height,
+            x,
+            y,
             fzf_command
         );
 

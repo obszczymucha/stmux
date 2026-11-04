@@ -18,6 +18,22 @@ pub(crate) struct SplitWindowOptions {
     pub(crate) before: bool,
 }
 
+/// Top-left (x, y) for a floating pane, keeping display-popup semantics:
+/// missing x/y means centred, and `bottom` is the pane's bottom edge.
+pub(crate) fn floating_pane_position(
+    window: Option<WindowDimension>,
+    size: &WindowDimension,
+    x: Option<usize>,
+    bottom: Option<usize>,
+) -> (usize, usize) {
+    let (w, h) = window.map_or((size.width, size.height), |d| (d.width, d.height));
+    let x = x.unwrap_or(w.saturating_sub(size.width) / 2);
+    let y = bottom.map_or(h.saturating_sub(size.height) / 2, |b| {
+        b.saturating_sub(size.height)
+    });
+    (x, y)
+}
+
 // automock can't expand elided lifetimes in Vec<&str> args, so they stay explicit.
 #[allow(clippy::needless_lifetimes)]
 #[automock]
@@ -435,30 +451,37 @@ impl<'cb, CB: CommandBuilder> Tmux for TmuxImpl<'cb, CB> {
         y: &Option<usize>,
         command: &str,
     ) {
-        let cmd = &mut self.command_builder.new_command();
-        cmd.arg("display-popup")
-            .arg("-E")
-            .arg("-b")
-            .arg("rounded")
-            .arg("-T")
-            .arg(
-                title_style
-                    .as_ref()
-                    .map(|s| format!("#[{}] {} ", s, title))
-                    .unwrap_or(title.to_string()),
-            )
+        let border_format = title_style
+            .as_ref()
+            .map(|s| format!("#[{}] {} ", s, title))
+            .unwrap_or(title.to_string())
+            .replace('\'', r"'\''");
+        let (x, top) = floating_pane_position(self.window_dimension(), dimension, None, *y);
+
+        // new-pane has no title-on-border flag, so the pane sets its own before running.
+        let command = format!(
+            "tmux set -p -t \"$TMUX_PANE\" pane-border-status top \\; set -p -t \"$TMUX_PANE\" pane-border-format '{}'; {}",
+            border_format, command
+        );
+
+        self.command_builder
+            .new_command()
+            .args(["new-pane", "-O", "-K", "-W", "-B", "rounded"])
             .arg("-S")
             .arg(style)
-            .arg("-w")
+            .arg("-R")
+            .arg(style)
+            .arg("-x")
             .arg(dimension.width.to_string())
-            .arg("-h")
-            .arg(dimension.height.to_string());
-
-        if let Some(y) = y {
-            cmd.arg("-y").arg(y.to_string());
-        }
-
-        cmd.arg(command).status().expect("Failed to display popup.");
+            .arg("-y")
+            .arg(dimension.height.to_string())
+            .arg("-X")
+            .arg(x.to_string())
+            .arg("-Y")
+            .arg(top.to_string())
+            .arg(command)
+            .status()
+            .expect("Failed to open floating pane.");
     }
 
     fn split_current_window(&self, options: &SplitWindowOptions) {
@@ -812,5 +835,14 @@ mod tests {
             "Was: {}",
             err[0]
         );
+    }
+
+    #[test]
+    fn floating_pane_position_centres_or_uses_bottom_edge() {
+        let window = || Some(WindowDimension { width: 100, height: 40 });
+        let size = WindowDimension { width: 20, height: 7 };
+        assert_eq!(floating_pane_position(window(), &size, None, None), (40, 16));
+        assert_eq!(floating_pane_position(window(), &size, Some(3), Some(19)), (3, 12));
+        assert_eq!(floating_pane_position(window(), &size, None, Some(2)), (40, 0));
     }
 }
