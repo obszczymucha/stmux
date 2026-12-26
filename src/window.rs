@@ -225,14 +225,15 @@ impl<'t, T: Tmux> Window for WindowImpl<'t, T> {
 
     fn list_with_pane_details(&self, session_name: &str) -> Vec<TmuxWindow> {
         let output = self.tmux.list_session_panes(session_name,
-            "#{window_index}:#{window_name}:#{window_layout}:#{pane_index}:#{pane_active}:#{pane_current_path}");
+            // ponytail: tmux 3.9 layouts are JSON (full of ':'), so use a separator neither JSON nor sane names/paths contain.
+            "#{window_index}|:|#{window_name}|:|#{window_layout}|:|#{pane_index}|:|#{pane_active}|:|#{pane_current_path}");
 
         let mut windows: Vec<TmuxWindow> = Vec::new();
         let mut map: HashMap<WindowName, usize> = HashMap::new();
         let mut index: usize = 0;
 
         for window in output {
-            let tokens = window.split(':').collect::<Vec<&str>>();
+            let tokens = window.split("|:|").collect::<Vec<&str>>();
             let window_index = tokens[0].parse::<usize>().unwrap();
             let window_name = tokens[1];
             let layout = tokens[2];
