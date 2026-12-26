@@ -36,6 +36,14 @@ impl<'t, T: Tmux> SessionImpl<'t, T> {
     }
 }
 
+/// Whether the popup would overflow the window with its list below the input, but fits with it above.
+/// The input is the second row from the popup's edge, inside the border.
+fn should_list_above(cursor_y: usize, height: usize, window_height: usize) -> bool {
+    let fits_below = cursor_y + height <= window_height + 1;
+    let fits_above = cursor_y + 2 >= height;
+    !fits_below && fits_above
+}
+
 impl<'t, T: Tmux> Session for SessionImpl<'t, T> {
     fn find(&self, session_names: Vec<SessionName>, title: Option<String>) {
         let window_dimension = self.tmux.window_dimension();
@@ -85,11 +93,23 @@ impl<'t, T: Tmux> Session for SessionImpl<'t, T> {
 
         let colors = colors_table.join(" ");
 
-        // Position at cursor, or centre-ish if unavailable. y is the bottom edge.
-        let (x, bottom) = match self.tmux.get_cursor_position() {
+        // Position the input on the cursor line, or centre-ish if unavailable. y is the bottom edge.
+        let cursor = self.tmux.get_cursor_position();
+        let list_above = match (&cursor, &window_dimension) {
+            (Some(cursor), Some(window)) => {
+                should_list_above(max(cursor.y, 0) as usize, height, window.height)
+            }
+            _ => false,
+        };
+        let (x, bottom) = match cursor {
             Some(cursor) => (
                 Some(max(cursor.x - 4, 0) as usize),
-                Some(max(cursor.y + height as i32 - 1, 0) as usize),
+                Some(if list_above {
+                    // On the last line only the bottom border falls off screen.
+                    max(cursor.y, 0) as usize + 2
+                } else {
+                    max(cursor.y + height as i32 - 1, 0) as usize
+                }),
             ),
             None => (
                 None,
@@ -116,8 +136,16 @@ impl<'t, T: Tmux> Session for SessionImpl<'t, T> {
         let split_left_alt_key = "left";
         let split_right_key = "alt-l";
         let split_right_alt_key = "right";
+        // The label goes on the border next to the list, away from the input.
+        let (layout, label_pos) = if list_above {
+            ("default", "top")
+        } else {
+            ("reverse", "bottom")
+        };
         let fzf_opts = format!(
-            "--no-multi --layout=reverse --border --border-label-pos bottom{} {} --expect={} --expect={} --expect={} --expect={}",
+            "--no-multi --layout={} --border --border-label-pos {}{} {} --expect={} --expect={} --expect={} --expect={}",
+            layout,
+            label_pos,
             border_label,
             colors,
             split_left_key,
@@ -224,5 +252,21 @@ impl<'t, T: Tmux> Session for SessionImpl<'t, T> {
             .into_iter()
             .filter(|s| s != &current_session_name)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_list_above;
+
+    #[test]
+    fn lists_above_only_when_below_does_not_fit() {
+        // Popup of 9 rows in a 40-row window (rows 0-39), top border one row above the cursor.
+        assert!(!should_list_above(10, 9, 40));
+        assert!(!should_list_above(32, 9, 40)); // rows 31-39
+        assert!(should_list_above(33, 9, 40));
+        assert!(should_list_above(39, 9, 40));
+        // Fits neither way: keep the default.
+        assert!(!should_list_above(4, 9, 6));
     }
 }
